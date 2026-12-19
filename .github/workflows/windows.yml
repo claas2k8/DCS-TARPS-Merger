@@ -1,0 +1,41 @@
+name: Windows executable
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install -r requirements.txt pyinstaller pillow
+      - name: Check viewer and image processing imports
+        run: python -c "import merge, tkinter, scipy.sparse.linalg; assert merge.cv.SIFT_create(); assert merge.Path('viewer.html').is_file()"
+      - name: Build single-file application
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name TARPS_Merger --icon patch.png --add-data 'patch.png;.' --add-data 'viewer.html;.' merge.py
+      - name: Test GUI startup
+        shell: pwsh
+        run: |
+          $p = Start-Process .\dist\TARPS_Merger.exe -PassThru
+          try {
+            for ($i=0; $i -lt 90; $i++) {
+              if (Get-Process -Name TARPS_Merger -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'TARPS/RGS-87' }) { exit 0 }
+              if ($p.HasExited) { break }
+              Start-Sleep 1
+            }
+            throw 'The main window did not appear.'
+          } finally {
+            Get-Process -Name TARPS_Merger -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TARPS_Merger_Windows_x64
+          path: dist/TARPS_Merger.exe
+          if-no-files-found: error
