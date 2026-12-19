@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
+*.zip
+*.exe
+*.png
+*.PNG
+*.csv
+TARPS_pass*.html
+runtime/
+
+!patch.png

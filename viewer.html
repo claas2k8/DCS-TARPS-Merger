@@ -1,0 +1,122 @@
+<!doctype html><meta charset=utf-8><title>TARPS/RGS-87 • Strip viewer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1015;color:#e5edf1;font:14px system-ui;display:flex;height:100vh}
+main{flex:1;position:relative;min-width:0;background:radial-gradient(#253039 1px,transparent 1px) 0 0/18px 18px}
+canvas{width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+aside{width:330px;background:#131c24;border-left:1px solid #33434e;padding:22px;overflow:auto}
+nav,footer{position:absolute;left:16px;display:flex;gap:6px;align-items:center;background:#101921ed;padding:6px;border-radius:8px}nav{top:16px}footer{bottom:16px;pointer-events:none;padding:10px}
+button,input{background:#20313e;color:inherit;border:1px solid #405461;padding:9px;border-radius:5px;font:inherit;cursor:pointer}
+button:hover{border-color:#67e1cb}button.on,.primary{background:#6fe1c8;color:#072526;border-color:#6fe1c8}input{width:100%;margin:4px 0;cursor:text}
+h1{font-size:23px;margin:6px 0 12px}small,h3{font:bold 11px monospace;letter-spacing:1.6px;color:#75dfc8}
+h3{margin:20px 0 9px;border-top:1px solid #33434e;padding-top:16px}p,summary{line-height:1.5;color:#abc0cd;font-size:13px}summary{cursor:pointer}
+pre,footer,#zoom{font:13px/1.65 monospace}pre{background:#091217;color:#96f4da;padding:12px;border-radius:5px;min-height:91px}
+#note{color:#ffd089}#zoom{padding:0 6px}.row{display:flex;gap:6px;margin:6px 0}.row button:first-child{flex:1;text-align:left;font:12px monospace}
+</style>
+<main><canvas></canvas><nav><button id="minus">−</button><span id="zoom"></span><button id="plus">+</button><button id="fit">Fit</button><button id="one">1:1</button><button id="track">Track</button></nav>
+<footer id="cursor">Click to mark · Drag to pan · Wheel to zoom</footer></main>
+<aside><small>TARPS/RGS-87 &nbsp; / &nbsp; DCS F-14</small><h1>TARPS strip viewer</h1>
+<p id="info"></p><p id="note"></p>
+<h3>SELECTED POINT</h3><pre id="readout">Click a ground feature</pre>
+<button id="copy">Copy DMS</button> <button class="primary" id="pin">Save point</button>
+<h3>LANDMARK CALIBRATION</h3>
+<details id="cal"><summary>Use known F10 coordinates</summary>
+<p>Click a landmark and enter its signed decimal degrees. One reference shifts the strip. Two or more also adjust rotation and scale. Use widely spaced landmarks and check a third.</p>
+<input id="lat" placeholder="Latitude  ±DD.dddddd" type="number" step="any">
+<input id="lon" placeholder="Longitude  ±DDD.dddddd" type="number" step="any">
+<button id="add">Add reference</button> <button id="undo">Undo last</button>
+<div id="refs"></div></details>
+<h3 id="count">SAVED POINTS</h3><div id="list"></div>
+<button id="csv">Export CSV</button> <button id="png">Save PNG</button>
+<p>Saved points update with calibration. Export CSV before closing. The PNG contains imagery only.</p>
+</aside>
+<script>
+const D=__DATA__, $=id=>document.getElementById(id), c=document.querySelector('canvas'),ctx=c.getContext('2d'),im=new Image()
+let scale=1,X=0,Y=0,point=null,drag=null,refs=[],pins=[],track=false,geo,serial=0
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length
+function calibrate(){
+ const L=mean(D.gps.map(g=>g[0]))*Math.PI/180, E=111412.84*Math.cos(L)-93.5*Math.cos(3*L), N=111132.92-559.82*Math.cos(2*L)+1.175*Math.cos(4*L)
+ const auto=D.centers.map((p,i)=>[...p,...D.gps[i]])
+ const data=refs.length>=2?refs:auto
+ const [x,y,lat,lon]=[0,1,2,3].map(i=>mean(data.map(t=>t[i])))
+ let a=0,b=0,s=0
+ for(let [u,v,l,o] of data){
+  let dx=u-x,dy=y-v,e=(o-lon)*E,n=(l-lat)*N
+  a+=dx*e+dy*n;b+=dx*n-dy*e;s+=dx*dx+dy*dy
+ }
+ a/=s;b/=s
+ const [u,v,l,o]=refs.length===1?refs[0]:[x,y,lat,lon]
+ geo=([i,j])=>[l+(b*(i-u)+a*(v-j))/N,o+(a*(i-u)-b*(v-j))/E]
+ const rms=Math.sqrt(mean(data.map(t=>{let [la,lo]=geo(t);return ((la-t[2])*N)**2+((lo-t[3])*E)**2})))
+ $('note').textContent=(refs.length?refs.length+' reference(s) · ':'Aircraft positions · ')+(refs.length===2?'Check another landmark.':'Fit RMS '+rms.toFixed(0)+' m. ')+(refs.length<2?' Approximate only. Camera offset and terrain can shift ground coordinates.':' Ground accuracy unverified.')
+ $('refs').textContent=refs.map((t,i)=>' R'+(i+1)+'  '+t.slice(2).join(', ')).join('  ')
+ refresh()
+}
+function fmt(v,i,dm=false){
+ let t=Math.round(Math.abs(v)*(dm?60000:36000)),d=Math.floor(t/(dm?60000:36000)),m=t%(dm?60000:36000)
+ return (i?(v<0?'W':'E'):(v<0?'S':'N'))+String(d).padStart(2+i,'0')+'°'+(dm?(m/1000).toFixed(3).padStart(6,'0')+"'":String(Math.floor(m/600)).padStart(2,'0')+"'"+((m%600)/10).toFixed(1).padStart(4,'0')+'"')
+}
+const coord=(p,dm=false)=>geo(p).map((v,i)=>fmt(v,i,dm)).join(' ')
+function refresh(){
+ if(point)$('readout').textContent=[coord(point),coord(point,true),geo(point).map(v=>v.toFixed(6)).join(', ')].join('\n')
+ $('list').replaceChildren();$('count').textContent='SAVED POINTS  /  '+pins.length
+ pins.forEach(({p,id},i)=>{
+ let r=document.createElement('div');r.className='row'
+ for(let [label,fn] of [[id+'  '+geo(p).map(v=>v.toFixed(5)).join(' '),()=>{point=p;center(p,Math.max(scale,1));refresh()}],['×',()=>{pins.splice(i,1);refresh()}]]){
+ let b=document.createElement('button');b.textContent=label;b.onclick=fn;r.append(b)}
+ $('list').append(r)})
+ draw()
+}
+function draw(){
+ ctx.clearRect(0,0,c.width,c.height)
+ ctx.drawImage(im,X,Y,im.width*scale,im.height*scale)
+ function mark([u,v],label,color){
+ let x=X+u*scale,y=Y+v*scale
+ ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;ctx.font='bold 14px monospace';ctx.shadowColor='black';ctx.shadowBlur=3
+ ctx.beginPath();ctx.arc(x,y,7,0,Math.PI*2);ctx.moveTo(x-13,y);ctx.lineTo(x+13,y);ctx.moveTo(x,y-13);ctx.lineTo(x,y+13);ctx.stroke();ctx.fillText(label,x+12,y-10);ctx.shadowBlur=0
+ }
+ if(track)D.centers.forEach((p,i)=>mark(p,''+(i+1),'#91d5ff'))
+ refs.forEach((p,i)=>mark(p,'R'+(i+1),'#ffce67'))
+ pins.forEach(t=>mark(t.p,t.id,'#60ffdb'))
+ if(point)mark(point,'','#ff6355')
+ $('zoom').textContent=Math.round(100*scale)+'%'
+}
+function center([x,y],z){scale=z;X=c.width/2-x*z;Y=c.height/2-y*z;draw()}
+function fit(){center([im.width/2,im.height/2],.96*Math.min(c.width/im.width,c.height/im.height))}
+function resize(){c.width=c.clientWidth;c.height=c.clientHeight;fit()}
+function zoom(f,x=c.width/2,y=c.height/2){let z=Math.max(.015,Math.min(10,scale*f));X=x-(x-X)*z/scale;Y=y-(y-Y)*z/scale;scale=z;draw()}
+function pos(e){return [(e.offsetX-X)/scale,(e.offsetY-Y)/scale]}
+function inside([x,y]){return x>=0&&y>=0&&x<im.width&&y<im.height}
+c.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),e.offsetX,e.offsetY)}
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);drag=[e.offsetX,e.offsetY,X,Y]}
+c.onpointermove=e=>{
+ if(drag){X=drag[2]+e.offsetX-drag[0];Y=drag[3]+e.offsetY-drag[1];draw()}
+ let p=pos(e);$('cursor').textContent=inside(p)?coord(p):'Outside strip'
+}
+c.onpointerup=e=>{
+ if(drag&&Math.hypot(e.offsetX-drag[0],e.offsetY-drag[1])<4&&inside(pos(e))){
+ if(ctx.getImageData(e.offsetX,e.offsetY,1,1).data[0]===0){$('cursor').textContent='Outside coverage'}else{point=pos(e);refresh()}}
+ drag=null
+}
+c.onpointercancel=()=>drag=null
+$('fit').onclick=fit;$('one').onclick=()=>zoom(1/scale);$('plus').onclick=()=>zoom(1.5);$('minus').onclick=()=>zoom(1/1.5)
+$('track').onclick=()=>{track=!track;$('track').classList.toggle('on',track);draw()}
+$('pin').onclick=()=>{if(point){pins.push({p:point,id:'P'+(++serial)});refresh()}else alert('Click the image first.')}
+$('copy').onclick=async()=>{if(point)try{await navigator.clipboard.writeText(coord(point));$('cursor').textContent='DMS copied'}catch{prompt('Copy DMS',coord(point))}}
+$('add').onclick=()=>{
+ let a=$('lat').valueAsNumber,b=$('lon').valueAsNumber
+ if(!point||!(Math.abs(a)<=90&&Math.abs(b)<=180))return alert('Select a point and enter both coordinates.')
+ if(refs.some(t=>Math.hypot(t[0]-point[0],t[1]-point[1])<20||(a===t[2]&&b===t[3])))return alert('Choose a different landmark farther away.')
+ refs.push([...point,a,b]);$('lat').value=$('lon').value='';calibrate()
+}
+$('undo').onclick=()=>{refs.pop();calibrate()}
+function download(url,name){let link=document.createElement('a');link.download=name;link.href=url;link.click()}
+$('png').onclick=()=>download(im.src,'TARPS.png')
+$('csv').onclick=()=>{
+ if(!pins.length)return alert('Save a point first.')
+ let rows=pins.map(({id,p})=>[id,...p.map(Math.round),...geo(p).map(t=>t.toFixed(7)),refs.length].join(','))
+ let url=URL.createObjectURL(new Blob(['id,x_px,y_px,latitude,longitude,references\r\n'+rows.join('\r\n')],{type:'text/csv'}))
+ download(url,'TARPS_points.csv');setTimeout(()=>URL.revokeObjectURL(url),2000)
+}
+im.onload=()=>{resize();calibrate();window.onresize=resize;$('info').textContent='KS-87   /   '+D.gps.length+' frames   /   '+im.width+' × '+im.height+' px · Flight direction up. Drag to pan, scroll to zoom.'}
+im.src='data:image/png;base64,__PNG__'
+</script>
